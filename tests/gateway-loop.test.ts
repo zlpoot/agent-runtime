@@ -8,6 +8,34 @@ const good: ToolCall = { providerCallId: "good-call", toolName: "calculator", ar
 const final: ScriptStep = { type: "final", text: "synthetic stopped", expectToolResultCallId: "good-call" };
 
 describe("generic Loop with gateway feedback policy", () => {
+  it.each(["GatewayInvoked", "GatewaySucceeded", "ToolSucceeded", "RunEnded"])(
+    "keeps the successful result when the %s observer throws", async (kind) => {
+      const tool = calculatorTool();
+      const execute = vi.fn(tool.execute);
+      const observe = vi.fn((event: { kind: string }) => {
+        if (event.kind === kind) throw new Error("synthetic observer failure");
+      });
+      const gateway = new ToolGateway(new ToolRegistry([{ ...tool, execute }]), { onEvent: observe });
+      const model = new ScriptedFakeModel([{ type: "tool_calls", calls: [good] }, final]);
+      const result = await runAgent({ model, executeTool: gateway.execute, onEvent: observe });
+      expect(observe).toHaveBeenCalledWith(expect.objectContaining({ kind }));
+      expect(result.reason).toBe("MODEL_STOPPED");
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(model.requests[1]?.context.at(-1)).toMatchObject({
+        kind: "tool_result", result: { status: "success", content: { value: 5 } }
+      });
+    });
+
+  it.each(["   ", "x".repeat(161)])("rejects an invalid call ID before charging a tool attempt", async (providerCallId) => {
+    const model = new ScriptedFakeModel([{ type: "raw", value: {
+      schemaVersion: 1, kind: "tool_calls", calls: [{ ...good, providerCallId }]
+    } }]);
+    const executeTool = vi.fn(new ToolGateway(new ToolRegistry([calculatorTool()])).execute);
+    const result = await runAgent({ model, executeTool, toolErrorPolicy: "feedback" });
+    expect(result).toMatchObject({ reason: "INVALID_RESPONSE", toolCalls: 0 });
+    expect(executeTool).not.toHaveBeenCalled();
+  });
+
   it("rejects extremely deep proposals at the protocol boundary before recursion can overflow", async () => {
     let nested: JsonObject = {};
     for (let index = 0; index < 100; index++) nested = { nested };

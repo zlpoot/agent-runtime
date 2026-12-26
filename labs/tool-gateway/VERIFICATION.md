@@ -5,7 +5,26 @@
 - 基线：main `99836f25667d8801f5cdda41efa5577590250381`（#31 已合并）。#5 已由用户完成学习验收并关闭；本轮用户明确授权 #6。
 - 分支：codex/issue-6-tool-gateway。
 
-## 通过
+## PR #32 回归验证（2026-12-26）
+
+Windows / PowerShell，Node v22.22.1，pnpm 10.33.0。沿用本地已安装依赖，未改锁文件。基线 `4abedc0` 的 153 项测试通过。
+
+- 先运行 `pnpm exec vitest run tests/tool-gateway.test.ts tests/gateway-loop.test.ts`，新增用例中 10 项在旧实现失败，修复后两文件 41 项全部通过。
+- 增加临时报告写入实验后，`pnpm typecheck`、`pnpm test`（12 文件，167 项，新增 14 项）、`pnpm build` 均退出 0。成功通知抛错时，实际写入一次，回执为 17 字节，文件内容一致。
+- 在 `node --input-type=module` 中对编译后的网关注入一次定时器初始化异常，再发起独立调用并让成功回调记录后抛错。随后用 Fake Model 提交 161 个字符的调用 ID。以下节选保留网关事件、累计实现次数和 Loop 终态。两次直接调用分别由实验代码发起，网关没有自动重试。
+
+```jsonl
+{"schemaVersion":1,"actionId":"probe.action.1","attemptId":"probe.action.1.attempt.1","kind":"GatewayRejected","code":"EXECUTION_ERROR","outcome":"not_started"}
+{"status":"error","implementationCalls":0}
+{"schemaVersion":1,"actionId":"probe.action.2","attemptId":"probe.action.2.attempt.1","kind":"GatewayInvoked"}
+{"schemaVersion":1,"actionId":"probe.action.2","attemptId":"probe.action.2.attempt.1","kind":"GatewaySucceeded"}
+{"status":"success","implementationCalls":1}
+{"kind":"RunEnded","status":"failed","reason":"INVALID_RESPONSE","modelTurns":1,"toolCalls":0,"schemaVersion":2,"runId":"8ae755ee-e929-4c95-b9e4-be1ce130f574","sequence":4,"elapsedMs":0.712299999999999}
+```
+
+真实模型、外部工具和真实终端 Ctrl+C 未运行。新提交的 CI 结果见 PR #32。下文保留初次实现时的检查记录。
+
+## 初次实现通过项
 
 | 检查 / 命令 | 实际结果 |
 | --- | --- |

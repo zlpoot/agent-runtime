@@ -51,7 +51,11 @@ export async function runAgent(options: RunAgentOptions): Promise<RunResult> {
       sequence: events.length + 1, elapsedMs: elapsed(started)
     };
     events.push(event);
-    options.onEvent?.(structuredClone(event));
+    // A failed observer must not discard the recorded event or interrupt the run.
+    try {
+      const delivery: unknown = options.onEvent?.(structuredClone(event));
+      if (delivery !== undefined) void Promise.resolve(delivery).catch(() => {});
+    } catch { /* Do not expose observer errors in the trace. */ }
   };
   const apply = (input: RunInput) => {
     const transition = transitionRun(state, input);

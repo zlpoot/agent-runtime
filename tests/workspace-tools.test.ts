@@ -1,11 +1,11 @@
 import { mkdtemp, writeFile, readFile, symlink, link, mkdir, rm, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { calculatorTool, ToolGateway, ToolRegistry, workspaceTools } from "../packages/tools/src/index.js";
+import { calculatorTool, ToolGateway, ToolRegistry, workspaceTools, type GatewayOptions } from "../packages/tools/src/index.js";
 
 const ids = { actionId: "files.action.1", attemptId: "files.action.1.attempt.1" };
 const roots: string[] = [];
-async function fixture() {
+async function fixture(options?: GatewayOptions) {
   const parent = resolve("labs/workspaces");
   await mkdir(parent, { recursive: true });
   const parentRoot = await mkdtemp(join(parent, "gateway-test-")); roots.push(parentRoot);
@@ -17,7 +17,7 @@ async function fixture() {
   const executes = tools.map((tool) => vi.fn(tool.execute));
   const gateway = new ToolGateway(new ToolRegistry([calculatorTool(), ...tools.map((tool, index) => ({
     ...tool, execute: executes[index]!
-  }))]));
+  }))]), options);
   const invoke = (toolName: string, args: Record<string, string>) => gateway.invoke({ providerCallId: "files-1", toolName, arguments: args }, ids);
   return { root, outside, gateway, executes, invoke };
 }
@@ -31,6 +31,16 @@ afterEach(async () => {
 });
 
 describe("explicit restricted synthetic file tools", () => {
+  it("returns the write receipt even when the success observer throws", async () => {
+    const { root, invoke, executes } = await fixture({ onEvent(event) {
+      if (event.kind === "GatewaySucceeded") throw new Error("synthetic observer failure");
+    } });
+    const result = await invoke("write_report", { path: "report.md", text: "Synthetic report." });
+    expect(result).toMatchObject({ status: "success", content: { bytesWritten: 17 } });
+    expect(await readFile(join(root, "report.md"), "utf8")).toBe("Synthetic report.");
+    expect(executes.flatMap((execute) => execute.mock.calls)).toHaveLength(1);
+  });
+
   it("reads fixtures and creates a new report inside the configured workspace", async () => {
     const { root, invoke, executes } = await fixture();
     expect(await invoke("read_fixture", { path: "fixture.txt" })).toMatchObject({ status: "success", content: { text: "synthetic-only" } });

@@ -1,5 +1,5 @@
 import {
-  SCHEMA_VERSION, type JsonObject, type JsonValue, type ToolCall, type ToolErrorCode,
+  SCHEMA_VERSION, isProviderCallId, type JsonObject, type JsonValue, type ToolCall, type ToolErrorCode,
   type ToolOutcome, type ToolResult
 } from "@agent-runtime/model";
 import { boundedJson, JsonBoundaryError, redactJson } from "./json-boundary.js";
@@ -70,14 +70,19 @@ export class ToolGateway {
       !/^[A-Za-z0-9._-]{1,180}$/.test(control.attemptId)) throw new TypeError("Invalid trusted execution identifiers.");
     const ids = { actionId: control.actionId, attemptId: control.attemptId };
     const emit = (event: Omit<GatewayEvent, "schemaVersion" | "actionId" | "attemptId">): void => {
-      this.options.onEvent?.({ schemaVersion: 1, ...ids, ...event });
+      // Invoke synchronously for event ordering, without awaiting asynchronous delivery.
+      try {
+        const delivery: unknown = this.options.onEvent?.({ schemaVersion: 1, ...ids, ...event });
+        if (delivery !== undefined) void Promise.resolve(delivery).catch(() => {});
+      } catch { /* Discard observer exceptions, which may contain sensitive data. */ }
     };
     let providerCallId = "invalid-call";
     // Preserve correlation for invalid arguments without evaluating accessors.
     if (value !== null && typeof value === "object") {
       const descriptor = Object.getOwnPropertyDescriptor(value, "providerCallId");
-      if (descriptor !== undefined && "value" in descriptor && typeof descriptor.value === "string"
-        && descriptor.value.length > 0 && descriptor.value.length <= 160) providerCallId = descriptor.value;
+      if (descriptor !== undefined && "value" in descriptor && isProviderCallId(descriptor.value)) {
+        providerCallId = descriptor.value;
+      }
     }
     const failure = (code: ToolErrorCode, outcome: ToolOutcome): ToolResult => {
       emit({ kind: outcome === "not_started" ? "GatewayRejected" : "GatewayFailed", code, outcome });
@@ -89,8 +94,7 @@ export class ToolGateway {
       const data = boundedJson(value, { maxBytes: this.#inputBytes, maxDepth: this.#depth });
       if (data === null || typeof data !== "object" || Array.isArray(data)) throw new JsonBoundaryError("invalid");
       const object = data as JsonObject;
-      if (Object.keys(object).length !== 3 || typeof object.providerCallId !== "string" ||
-        object.providerCallId.trim().length === 0 || object.providerCallId.length > 160 ||
+      if (Object.keys(object).length !== 3 || !isProviderCallId(object.providerCallId) ||
         typeof object.toolName !== "string" || !/^[a-z][a-z0-9_]{0,47}$/.test(object.toolName) ||
         object.arguments === null || typeof object.arguments !== "object" || Array.isArray(object.arguments)) {
         throw new JsonBoundaryError("invalid");
@@ -119,8 +123,16 @@ export class ToolGateway {
       local.abort();
     };
     const cancel = (): void => interrupt("CANCELLED");
-    control.signal?.addEventListener("abort", cancel, { once: true });
-    const stopTimer = this.#schedule(entry.definition.timeoutMs, () => interrupt("TIMEOUT"));
+    let stopTimer: () => void;
+    try {
+      control.signal?.addEventListener("abort", cancel, { once: true });
+      stopTimer = this.#schedule(entry.definition.timeoutMs, () => interrupt("TIMEOUT"));
+    } catch {
+      // No worker exists yet to release the slot in its finally block.
+      this.#active = false;
+      control.signal?.removeEventListener("abort", cancel);
+      return failure("EXECUTION_ERROR", "not_started");
+    }
     // Keep the gateway busy until the implementation really settles, even after timeout.
     const worker = (async (): Promise<Packet> => {
       try {
@@ -157,8 +169,8 @@ export class ToolGateway {
       emit({ kind: "GatewaySucceeded" });
       return { schemaVersion: SCHEMA_VERSION, providerCallId, status: "success", content: result.output };
     } finally {
-      stopTimer();
       control.signal?.removeEventListener("abort", cancel);
+      try { stopTimer(); } catch { /* Cleanup cannot invalidate an already settled result. */ }
     }
   }
 }

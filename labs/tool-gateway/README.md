@@ -38,6 +38,12 @@ node apps/cli/dist/gateway-lab.js --workspace $gatewayWorkspace --scenario norma
 
 文件名只支持平面 ASCII namespace，不支持子目录、`..`、绝对路径、Windows drive/UNC/ADS、保留设备名或尾随点。根目录不得经 symlink/junction 解析；读取拒绝 symlink/junction 和硬链接，写入仅 wx 新建、禁止覆盖。私有实验目录须由可信单一所有者管理；检查与 open 之间不能隔离恶意并发父目录替换。这是受限工具，**不是 OS sandbox 或审批系统**。
 
+### 调用标识与回调故障
+
+- 模型提案、工具结果与网关共用 `providerCallId` 规则。ID 必须包含非空白字符，最多 160 个 UTF-16 代码单元，原值保留。非法提案在协议层返回 `INVALID_RESPONSE`，不占工具预算。直接调用网关传入空白或超长 ID 时，错误结果使用 `invalid-call` 占位，不能据此关联原调用。
+- 网关与 Loop 按顺序调用 `onEvent`，不等待异步回调。回调抛错或 Promise 拒绝时，外部观察方可能漏记事件，工具结果与 Loop 内存事件仍保留。回调异常原文不会进入 trace。
+- 定时器初始化抛错时释放占用并移除取消监听，返回 `EXECUTION_ERROR / not_started`，不进入 prepare 或实现。清理定时器抛错不会覆盖已确定的结果。超时后仍在执行的工具继续占用网关直到实际结束。
+
 ## 先预测再观察（用户填写）
 
 | 实验 | 用户预测 | 用户实际观察 | 用户解释 |

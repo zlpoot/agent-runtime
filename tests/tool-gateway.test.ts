@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { ManualGate, parseToolResult, type ToolCall } from "../packages/model/src/index.js";
@@ -14,6 +15,67 @@ function echo(execute: RegisteredTool["execute"]): RegisteredTool {
 }
 
 describe("tool registry and bounded gateway", () => {
+  it("releases the gateway and abort listener when scheduling fails before preparation", async () => {
+    const signal = new AbortController().signal;
+    const prepare = vi.fn();
+    const execute = vi.fn(calculatorTool().execute);
+    const stop = vi.fn();
+    const schedule = vi.fn(() => stop).mockImplementationOnce(() => { throw new Error("synthetic timer fault"); });
+    const gateway = new ToolGateway(new ToolRegistry([{ ...calculatorTool(), prepare, execute }]), { schedule });
+    const result = await gateway.invoke(proposal(), { ...ids, signal });
+    expect(result.error).toMatchObject({ ...ids, code: "EXECUTION_ERROR", outcome: "not_started" });
+    expect(parseToolResult(result).ok).toBe(true);
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    expect((await gateway.invoke(proposal(), { ...ids, signal })).status).toBe("success");
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+  });
+
+  it("keeps the result and removes the listener even if timer cleanup throws", async () => {
+    const signal = new AbortController().signal;
+    const gateway = new ToolGateway(new ToolRegistry([calculatorTool()]), {
+      schedule: () => () => { throw new Error("synthetic cleanup fault"); }
+    });
+    expect((await gateway.invoke(proposal(), { ...ids, signal })).status).toBe("success");
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+  });
+
+  it("preserves rejections and unknown effects when event delivery fails", async () => {
+    const tool = echo(() => { throw new Error("synthetic effect fault"); });
+    const gateway = new ToolGateway(new ToolRegistry([{ ...tool, definition: {
+      ...tool.definition, effects: "write_workspace", resources: ["workspace"]
+    } }]), { onEvent(event) {
+      if (event.kind === "GatewayRejected") throw new Error("synthetic rejection observer");
+      if (event.kind === "GatewayFailed") return Promise.reject(new Error("synthetic failure observer"));
+    } });
+    expect((await gateway.invoke(proposal(), ids)).error).toMatchObject({ code: "TOOL_NOT_FOUND", outcome: "not_started" });
+    expect((await gateway.invoke(proposal({}, "echo"), ids)).error).toMatchObject({ code: "EXECUTION_ERROR", outcome: "unknown" });
+    await setImmediate();
+  });
+
+  it.each(["", "   ", "x".repeat(161)])("returns a parseable rejection for an invalid ID", async (providerCallId) => {
+    const execute = vi.fn(calculatorTool().execute);
+    const gateway = new ToolGateway(new ToolRegistry([{ ...calculatorTool(), execute }]));
+    const result = await gateway.invoke({ ...proposal(), providerCallId }, ids);
+    expect(result.error).toMatchObject({ code: "VALIDATION_ERROR", outcome: "not_started" });
+    expect(parseToolResult(result).ok).toBe(true);
+    expect(parseToolResult({ ...result, providerCallId }).ok).toBe(false);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("preserves a 160-character ID on success and argument rejection", async () => {
+    const providerCallId = "x".repeat(160);
+    const gateway = new ToolGateway(new ToolRegistry([calculatorTool()]));
+    for (const input of [proposal(), proposal({})]) {
+      const result = await gateway.invoke({ ...input, providerCallId }, ids);
+      expect(result.providerCallId).toBe(providerCallId);
+      expect(parseToolResult(result).ok).toBe(true);
+    }
+  });
+
   it("uses registered schemas and returns a validated arithmetic result", async () => {
     const gateway = new ToolGateway(new ToolRegistry([calculatorTool()]));
     const result = await gateway.invoke(proposal(), ids);

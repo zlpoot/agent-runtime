@@ -230,10 +230,14 @@ function isJsonObject(value: unknown): value is JsonObject {
   return isRecord(value) && isJsonValue(value);
 }
 
+export function isProviderCallId(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 160 && value.trim().length > 0;
+}
+
 function parseToolCall(value: unknown): ToolCall | null {
   if (
     !isRecord(value) ||
-    !isNonEmptyString(value.providerCallId) ||
+    !isProviderCallId(value.providerCallId) ||
     !isNonEmptyString(value.toolName) ||
     !isJsonObject(value.arguments)
   ) {
@@ -250,7 +254,7 @@ function readToolResult(value: unknown): ToolResult | null {
   if (
     !isRecord(value) ||
     value.schemaVersion !== SCHEMA_VERSION ||
-    !isNonEmptyString(value.providerCallId) ||
+    !isProviderCallId(value.providerCallId) ||
     (value.status !== "success" && value.status !== "error") ||
     !isJsonValue(value.content)
   ) {
